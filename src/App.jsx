@@ -75,11 +75,17 @@ function createProject(title = "未命名作品") {
     reference: "",
     world: "",
     characters: "",
+    characterList: [],
     outline: "",
     chapters: "",
+    chapterList: [],
+    currentChapterId: "",
     foreshadow: "",
+    foreshadowList: [],
     styleNote: "",
+    styleRules: [],
     statusNote: "",
+    statusNotes: {},
     snapshots: [],
     createdAt: now,
     updatedAt: now,
@@ -128,6 +134,134 @@ function countWords(text) {
   const cjk = content.match(/[\u4e00-\u9fff]/g)?.length || 0;
   const latin = content.replace(/[\u4e00-\u9fff]/g, " ").match(/[A-Za-z0-9]+/g)?.length || 0;
   return cjk + latin;
+}
+
+function createLocalId(prefix = "item") {
+  const random = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `${prefix}:${random}`;
+}
+
+function ensureArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function getChapterList(project = {}) {
+  const list = ensureArray(project.chapterList).map((item, index) => ({
+    id: item.id || createLocalId("chapter"),
+    title: item.title || `第 ${index + 1} 章`,
+    content: item.content || "",
+    note: item.note || "",
+    createdAt: item.createdAt || new Date().toISOString(),
+    updatedAt: item.updatedAt || new Date().toISOString(),
+  }));
+  if (!list.length && String(project.chapters || "").trim()) {
+    list.push({
+      id: project.currentChapterId || createLocalId("chapter"),
+      title: "第一章",
+      content: project.chapters,
+      note: "",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  return list;
+}
+
+function makeChapter(index, content = "") {
+  const now = new Date().toISOString();
+  return {
+    id: createLocalId("chapter"),
+    title: `第 ${index} 章`,
+    content,
+    note: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function getCharacterList(project = {}) {
+  return ensureArray(project.characterList).map((item) => ({
+    id: item.id || createLocalId("character"),
+    name: item.name || "",
+    role: item.role || "",
+    desire: item.desire || "",
+    weakness: item.weakness || "",
+    arc: item.arc || "",
+    relation: item.relation || "",
+    note: item.note || "",
+  }));
+}
+
+function getForeshadowList(project = {}) {
+  return ensureArray(project.foreshadowList).map((item) => ({
+    id: item.id || createLocalId("hook"),
+    title: item.title || "",
+    setup: item.setup || "",
+    payoff: item.payoff || "",
+    status: item.status || "待埋设",
+    note: item.note || "",
+  }));
+}
+
+function softenAiTone(text) {
+  return String(text || "")
+    .replace(/仿佛/g, "像")
+    .replace(/与此同时/g, "这时")
+    .replace(/然而/g, "但")
+    .replace(/命运的齿轮/g, "局势")
+    .replace(/空气中弥漫着/g, "周围有")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function addConflictBeat(text, project = {}) {
+  return `${String(text || "").trim()}\n\n【冲突加压】\n当前目标：${project.pitch || "主角想完成眼前任务"}\n新增阻力：让一个盟友提出条件，或让已解决的问题带来更高代价。\n场面落点：本章结尾留下一个必须立刻处理的新问题。`.trim();
+}
+
+function buildOutlineTemplate(project = {}) {
+  return [
+    `《${project.title || "未命名作品"}》卷纲模板`,
+    "",
+    "第一卷：入局",
+    "1. 开篇钩子：主角遇到不可忽视的异常。",
+    "2. 外在目标：主角必须在短时间内完成一个明确任务。",
+    "3. 第一次反转：任务背后牵出更大的规则或敌人。",
+    "",
+    "第二卷：失控",
+    "1. 盟友与敌人边界变模糊。",
+    "2. 主角的能力、秘密或代价被放大。",
+    "3. 中点事件改变主角原本的判断。",
+    "",
+    "第三卷：回收",
+    "1. 旧伏笔集中回收。",
+    "2. 主角用新的选择解决最初的问题。",
+    "3. 留下下一卷的余波或更大谜题。",
+  ].join("\n");
+}
+
+function deriveStyleRules(styleNote) {
+  const note = String(styleNote || "").trim();
+  if (!note) return [];
+  const rules = [];
+  if (/[“”"]/g.test(note)) rules.push("对白占比可提高，保留角色说话时的情绪和潜台词。");
+  if (note.length > 180) rules.push("段落信息较密，适合用短句切出动作和心理停顿。");
+  if (/[冷|雨|夜|风|光|影]/.test(note)) rules.push("意象偏场景氛围，可在关键转折前复现同类感官词。");
+  if (/[别|不|不能|必须|立刻]/.test(note)) rules.push("语气里有明确压力词，适合悬疑、冲突或追逐场景。");
+  if (!rules.length) rules.push("保持句子清楚、动作具体，减少空泛形容。");
+  return rules.map((text) => ({ id: createLocalId("style-rule"), text, createdAt: new Date().toISOString() }));
+}
+
+function buildConsistencyChecks(project = {}) {
+  const chapters = getChapterList(project);
+  const characters = getCharacterList(project);
+  const hooks = getForeshadowList(project);
+  return [
+    String(project.outline || "").trim() ? "已有故事大纲。" : "缺少故事大纲，章节容易失去方向。",
+    characters.length ? `已有 ${characters.length} 个角色档案。` : "缺少角色档案，建议至少创建主角和对手。",
+    hooks.length ? `伏笔池共有 ${hooks.length} 条，写章节时注意提醒。` : "暂无伏笔记录。",
+    chapters.length ? `已有 ${chapters.length} 个章节草稿。` : "暂无章节草稿。",
+    String(project.world || "").trim() ? "已有世界观核心设定。" : "缺少世界观规则，建议补充限制和代价。",
+  ];
 }
 
 function normalizeBookText(text) {
@@ -770,29 +904,270 @@ function TextModule({ title, description, value, onChange, placeholder, tall = f
   );
 }
 
-function Chapters({ project, updateProject, onSnapshot }) {
+function OutlinePanel({ project, updateProject }) {
+  const hasOutline = Boolean(String(project.outline || "").trim());
+  function applyTemplate() {
+    const template = buildOutlineTemplate(project);
+    updateProject({ outline: hasOutline ? `${project.outline.trim()}\n\n${template}` : template });
+  }
+
   return (
-    <div className="writing-layout">
-      <Panel title="正文" description={`${countWords(project.chapters).toLocaleString("zh-CN")} 字`}>
+    <div className="module-grid two-columns">
+      <Panel title="故事大纲" description="维护主线、分卷、关键节点和章节节奏。">
         <textarea
           className="manuscript"
-          value={project.chapters}
+          value={project.outline}
+          placeholder="开端、转折、中点、低谷、高潮、结局……"
+          onChange={(event) => updateProject({ outline: event.target.value })}
+        />
+      </Panel>
+      <Panel title="大纲时间线" description="从左侧大纲自动整理前几条节点。">
+        {hasOutline ? (
+          <div className="timeline-list">
+            {String(project.outline)
+              .split(/\n+/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .slice(0, 8)
+              .map((line, index) => (
+                <div className="timeline-item" key={`${line}-${index}`}>
+                  <span>{index + 1}</span>
+                  <div>
+                    <strong>{line.slice(0, 36)}</strong>
+                    <p>{line.length > 36 ? line.slice(36, 110) : "已进入大纲时间线。"}</p>
+                  </div>
+                </div>
+              ))}
+          </div>
+        ) : (
+          <div className="empty-state compact-empty">
+            <Route size={28} />
+            <strong>还没有大纲</strong>
+            <span>写下第一条大纲后，剧情阶段会在这里形成时间线。</span>
+          </div>
+        )}
+        <div className="action-row">
+          <button className="secondary-button" type="button" onClick={applyTemplate}>
+            生成卷纲模板
+          </button>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+function CharactersPanel({ project, updateProject }) {
+  const characters = getCharacterList(project);
+  const [statusMessage, setStatusMessage] = useState("");
+
+  function saveCharacters(nextCharacters) {
+    updateProject({ characterList: nextCharacters });
+  }
+
+  function addCharacter() {
+    saveCharacters([
+      {
+        id: createLocalId("character"),
+        name: `新角色 ${characters.length + 1}`,
+        role: "待定",
+        desire: project.pitch || "",
+        weakness: "",
+        arc: "",
+        relation: "",
+        note: "",
+      },
+      ...characters,
+    ]);
+    setStatusMessage("已新建角色。");
+  }
+
+  function updateCharacter(id, patch) {
+    saveCharacters(characters.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
+
+  function deleteCharacter(id) {
+    saveCharacters(characters.filter((item) => item.id !== id));
+  }
+
+  function generateCharacters() {
+    const templates = ["主角", "对手", "关键盟友"].map((role, index) => ({
+      id: createLocalId("character"),
+      name: `${role}${index + 1}`,
+      role,
+      desire: project.pitch || "围绕主线目标行动",
+      weakness: index === 0 ? "过度相信直觉" : index === 1 ? "执着于旧秩序" : "不愿暴露真实立场",
+      arc: "从单一目标走向必须付出代价的选择",
+      relation: "与主角存在目标冲突或秘密交换",
+      note: "由本地模板生成，可继续手动细化。",
+    }));
+    saveCharacters([...templates, ...characters]);
+    setStatusMessage("已生成 3 个角色模板。");
+  }
+
+  return (
+    <Panel
+      title="角色档案"
+      description="记录角色目标、关系、秘密、成长线和声音。"
+      actions={
+        <button className="primary-button" type="button" onClick={addCharacter}>
+          <Plus size={17} />
+          新建角色
+        </button>
+      }
+    >
+      <div className="character-grid">
+        {characters.length ? (
+          characters.map((character) => (
+            <article className="character-card" key={character.id}>
+              <div className="card-head">
+                <input value={character.name} placeholder="角色名" onChange={(event) => updateCharacter(character.id, { name: event.target.value })} />
+                <button className="icon-button" type="button" aria-label="删除角色" onClick={() => deleteCharacter(character.id)}>
+                  <Trash2 size={16} />
+                </button>
+              </div>
+              <input value={character.role} placeholder="身份 / 功能" onChange={(event) => updateCharacter(character.id, { role: event.target.value })} />
+              <input value={character.desire} placeholder="欲望" onChange={(event) => updateCharacter(character.id, { desire: event.target.value })} />
+              <input value={character.weakness} placeholder="弱点" onChange={(event) => updateCharacter(character.id, { weakness: event.target.value })} />
+              <input value={character.arc} placeholder="成长线" onChange={(event) => updateCharacter(character.id, { arc: event.target.value })} />
+              <input value={character.relation} placeholder="关系" onChange={(event) => updateCharacter(character.id, { relation: event.target.value })} />
+              <textarea value={character.note} placeholder="备注、秘密或当前状态" onChange={(event) => updateCharacter(character.id, { note: event.target.value })} />
+            </article>
+          ))
+        ) : (
+          <div className="empty-state character-empty">
+            <Tags size={28} />
+            <strong>还没有角色</strong>
+            <span>新建角色后，会进入章节上下文和一致性检查。</span>
+          </div>
+        )}
+      </div>
+      {statusMessage && <p className="inline-success">{statusMessage}</p>}
+      <div className="action-row">
+        <button className="secondary-button" type="button" onClick={generateCharacters}>
+          批量生成角色模板
+        </button>
+      </div>
+    </Panel>
+  );
+}
+
+function Chapters({ project, updateProject, onSnapshot }) {
+  const chapters = getChapterList(project);
+  const [selectedChapterId, setSelectedChapterId] = useState(project.currentChapterId || chapters[0]?.id || "");
+  const [checkResults, setCheckResults] = useState([]);
+  const activeChapter = chapters.find((chapter) => chapter.id === selectedChapterId) || chapters[0] || null;
+
+  useEffect(() => {
+    if (!selectedChapterId && chapters[0]?.id) setSelectedChapterId(chapters[0].id);
+  }, [chapters, selectedChapterId]);
+
+  function saveChapters(nextChapters, nextActiveId = selectedChapterId) {
+    const active = nextChapters.find((chapter) => chapter.id === nextActiveId) || nextChapters[0] || null;
+    updateProject({
+      chapterList: nextChapters,
+      currentChapterId: active?.id || "",
+      chapters: active?.content || "",
+    });
+    if (active?.id) setSelectedChapterId(active.id);
+  }
+
+  function addChapter() {
+    const next = makeChapter(chapters.length + 1);
+    saveChapters([...chapters, next], next.id);
+  }
+
+  function updateActiveChapter(patch) {
+    const nextChapters = chapters.length ? chapters : [makeChapter(1, project.chapters || "")];
+    const targetId = activeChapter?.id || nextChapters[0].id;
+    saveChapters(nextChapters.map((chapter) => (chapter.id === targetId ? { ...chapter, ...patch, updatedAt: new Date().toISOString() } : chapter)), targetId);
+  }
+
+  function deleteChapter(id) {
+    const nextChapters = chapters.filter((chapter) => chapter.id !== id);
+    saveChapters(nextChapters, nextChapters[0]?.id || "");
+  }
+
+  function softenCurrentChapter() {
+    updateActiveChapter({ content: softenAiTone(activeChapter?.content || project.chapters || "") });
+  }
+
+  function intensifyConflict() {
+    updateActiveChapter({ content: addConflictBeat(activeChapter?.content || project.chapters || "", project) });
+  }
+
+  function runConsistencyCheck() {
+    setCheckResults(buildConsistencyChecks(project));
+  }
+
+  return (
+    <div className="writing-layout">
+      <Panel title="章节列表" description={`${chapters.length} 个章节草稿`}>
+        <div className="chapter-list">
+          {chapters.length ? (
+            chapters.map((chapter) => (
+              <button
+                className={`chapter-item ${chapter.id === activeChapter?.id ? "is-active" : ""}`}
+                key={chapter.id}
+                type="button"
+                onClick={() => {
+                  setSelectedChapterId(chapter.id);
+                  updateProject({ currentChapterId: chapter.id, chapters: chapter.content });
+                }}
+              >
+                <strong>{chapter.title}</strong>
+                <span>{countWords(chapter.content)} 字</span>
+              </button>
+            ))
+          ) : (
+            <div className="empty-state compact-empty">
+              <PenLine size={28} />
+              <strong>还没有章节</strong>
+              <span>新建章节后开始写正文。</span>
+            </div>
+          )}
+        </div>
+        <div className="action-row">
+          <button className="secondary-button" type="button" onClick={addChapter}>
+            <Plus size={17} />
+            新建章节
+          </button>
+        </div>
+      </Panel>
+      <Panel title={activeChapter?.title || "正文"} description={`${countWords(activeChapter?.content || project.chapters).toLocaleString("zh-CN")} 字`}>
+        <input
+          className="chapter-title-input"
+          value={activeChapter?.title || ""}
+          placeholder="章节标题"
+          onChange={(event) => updateActiveChapter({ title: event.target.value })}
+        />
+        <textarea
+          className="manuscript"
+          value={activeChapter?.content || project.chapters}
           placeholder="从这里开始写第一章。"
-          onChange={(event) => updateProject({ chapters: event.target.value })}
+          onChange={(event) => updateActiveChapter({ content: event.target.value })}
         />
         <div className="action-row">
           <button className="primary-button" type="button" onClick={onSnapshot}>
             <Save size={17} />
             保存快照
           </button>
+          <button className="secondary-button" type="button" onClick={softenCurrentChapter}>降 AI 味</button>
+          <button className="secondary-button" type="button" onClick={intensifyConflict}>加冲突</button>
+          <button className="secondary-button" type="button" onClick={runConsistencyCheck}>检查一致性</button>
           <button
             className="secondary-button"
             type="button"
-            onClick={() => downloadText(projectExportName(project, "txt"), project.chapters, "text/plain;charset=utf-8")}
+            onClick={() => downloadText(projectExportName(project, "txt"), activeChapter?.content || project.chapters, "text/plain;charset=utf-8")}
           >
             <Download size={17} />
             导出正文
           </button>
+          {activeChapter && (
+            <button className="danger-button" type="button" onClick={() => deleteChapter(activeChapter.id)}>
+              <Trash2 size={17} />
+              删除本章
+            </button>
+          )}
         </div>
       </Panel>
       <aside className="context-panel">
@@ -808,7 +1183,112 @@ function Chapters({ project, updateProject, onSnapshot }) {
           <strong>文风提醒</strong>
           <p>{project.styleNote ? project.styleNote.slice(0, 180) : "还没有填写。"}</p>
         </div>
+        <div className="context-card">
+          <strong>一致性检查</strong>
+          <p>{checkResults.length ? checkResults.join("\n") : "点击检查后显示结果。"}</p>
+        </div>
       </aside>
+    </div>
+  );
+}
+
+function ForeshadowPanel({ project, updateProject }) {
+  const hooks = getForeshadowList(project);
+  function saveHooks(nextHooks) {
+    updateProject({ foreshadowList: nextHooks, foreshadow: nextHooks.map((item) => `${item.title}：${item.status}`).join("\n") });
+  }
+  function addHook() {
+    saveHooks([{ id: createLocalId("hook"), title: `新伏笔 ${hooks.length + 1}`, setup: "", payoff: "", status: "待埋设", note: "" }, ...hooks]);
+  }
+  function updateHook(id, patch) {
+    saveHooks(hooks.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
+  function deleteHook(id) {
+    saveHooks(hooks.filter((item) => item.id !== id));
+  }
+
+  return (
+    <Panel
+      title="伏笔追踪"
+      description="列出埋设位置、回收计划和当前状态。"
+      actions={
+        <button className="primary-button" type="button" onClick={addHook}>
+          <Plus size={17} />
+          新增伏笔
+        </button>
+      }
+    >
+      <div className="hook-list">
+        {hooks.length ? (
+          hooks.map((hook) => (
+            <div className="hook-card" key={hook.id}>
+              <div className="card-head">
+                <input value={hook.title} placeholder="伏笔名称" onChange={(event) => updateHook(hook.id, { title: event.target.value })} />
+                <select value={hook.status} onChange={(event) => updateHook(hook.id, { status: event.target.value })}>
+                  <option>待埋设</option>
+                  <option>已埋设</option>
+                  <option>提醒中</option>
+                  <option>已回收</option>
+                </select>
+                <button className="icon-button" type="button" aria-label="删除伏笔" onClick={() => deleteHook(hook.id)}>
+                  <Trash2 size={16} />
+                </button>
+              </div>
+              <textarea value={hook.setup} placeholder="埋设位置 / 线索" onChange={(event) => updateHook(hook.id, { setup: event.target.value })} />
+              <textarea value={hook.payoff} placeholder="回收计划" onChange={(event) => updateHook(hook.id, { payoff: event.target.value })} />
+              <input value={hook.note} placeholder="备注" onChange={(event) => updateHook(hook.id, { note: event.target.value })} />
+            </div>
+          ))
+        ) : (
+          <div className="empty-state">
+            <GitBranch size={28} />
+            <strong>还没有伏笔</strong>
+            <span>新增伏笔后，章节写作时会在上下文中提醒。</span>
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+function StylePanel({ project, updateProject }) {
+  const styleRules = ensureArray(project.styleRules);
+  function learnStyle() {
+    updateProject({ styleRules: [...deriveStyleRules(project.styleNote), ...styleRules].slice(0, 12) });
+  }
+
+  return (
+    <div className="module-grid two-columns">
+      <Panel title="文风笔记" description="沉淀叙述口吻、句式偏好、禁用表达和范文样本。">
+        <textarea
+          value={project.styleNote}
+          placeholder="偏好的叙述节奏、对白习惯、意象和修辞……"
+          onChange={(event) => updateProject({ styleNote: event.target.value })}
+        />
+        <div className="action-row">
+          <button className="primary-button" type="button" onClick={learnStyle}>
+            从修改稿学习
+          </button>
+        </div>
+      </Panel>
+      <Panel title="已学到的风格规则" description="本地提炼，不上传文本。">
+        <div className="rule-list">
+          {styleRules.length ? (
+            styleRules.map((rule, index) => (
+              <div className="rule-item" key={rule.id || `${rule.text}-${index}`}>
+                <Check size={17} />
+                <span>{rule.text || rule}</span>
+              </div>
+            ))
+          ) : (
+            <div className="empty-state compact-empty">
+              <Feather size={28} />
+              <strong>还没有学习记录</strong>
+              <span>粘贴修改稿后点击学习，风格规则会显示在这里。</span>
+            </div>
+          )}
+        </div>
+      </Panel>
     </div>
   );
 }
@@ -842,29 +1322,45 @@ function HistoryPanel({ project, restoreSnapshot }) {
 }
 
 function Status({ project, updateProject }) {
+  const characters = getCharacterList(project);
+  const chapters = getChapterList(project);
+  const hooks = getForeshadowList(project);
+  const statusNotes = project.statusNotes || {};
   const fields = [
-    ["设定完整度", project.world && project.characters && project.outline ? "较完整" : "搭建中"],
-    ["正文估算", `${countWords(project.chapters).toLocaleString("zh-CN")} 字`],
-    ["最近修改", formatDateTime(project.updatedAt)],
-    ["作品类型", project.genre || "未分类"],
+    ["角色状态", `${characters.length} 个角色`, "characters"],
+    ["章节进度", `${chapters.length} 个章节`, "chapters"],
+    ["伏笔池", `${hooks.length} 条伏笔`, "hooks"],
+    ["最近修改", formatDateTime(project.updatedAt), "general"],
   ];
+  function updateStatusNote(key, value) {
+    updateProject({ statusNotes: { ...statusNotes, [key]: value }, statusNote: value });
+  }
+
   return (
     <div className="module-grid">
       <div className="stat-grid">
-        {fields.map(([label, value]) => (
+        {fields.map(([label, value, key]) => (
           <div className="stat-card" key={label}>
             <span>{label}</span>
             <strong>{value}</strong>
+            <textarea
+              value={statusNotes[key] || ""}
+              placeholder={`记录${label}变化`}
+              onChange={(event) => updateStatusNote(key, event.target.value)}
+            />
           </div>
         ))}
       </div>
-      <TextModule
-        title="状态备注"
-        description="记录当前卡点、下一步计划或修订提醒。"
-        value={project.statusNote}
-        onChange={(value) => updateProject({ statusNote: value })}
-        placeholder="下一步要写什么、哪里需要修、当前卡点是什么……"
-      />
+      <Panel title="一致性检查" description="从当前作品本地数据生成检查结果。">
+        <div className="rule-list">
+          {buildConsistencyChecks(project).map((line) => (
+            <div className="rule-item" key={line}>
+              <Check size={17} />
+              <span>{line}</span>
+            </div>
+          ))}
+        </div>
+      </Panel>
     </div>
   );
 }
@@ -888,14 +1384,14 @@ function ModuleContent({ active, project, updateProject, projects, setActiveProj
   if (active === "history") return <HistoryPanel project={project} restoreSnapshot={actions.restoreSnapshot} />;
   if (active === "status") return <Status project={project} updateProject={updateProject} />;
   if (active === "reference") return <ReferenceAnalysis project={project} updateProject={updateProject} />;
+  if (active === "characters") return <CharactersPanel project={project} updateProject={updateProject} />;
+  if (active === "outline") return <OutlinePanel project={project} updateProject={updateProject} />;
+  if (active === "foreshadow") return <ForeshadowPanel project={project} updateProject={updateProject} />;
+  if (active === "style") return <StylePanel project={project} updateProject={updateProject} />;
 
   const modules = {
     inspiration: ["灵感便签", "随手记录点子、场景、台词和反转。", "灵感、情绪、场面、对话片段……", "inspiration"],
     world: ["世界设定", "整理时代背景、地域规则、势力结构和关键限制。", "世界观规则、地图、组织、历史、禁忌……", "world"],
-    characters: ["角色档案", "记录角色目标、关系、秘密、成长线和声音。", "姓名 / 身份 / 欲望 / 弱点 / 关系 / 变化……", "characters"],
-    outline: ["故事大纲", "维护主线、分卷、关键节点和章节节奏。", "开端、转折、中点、低谷、高潮、结局……", "outline"],
-    foreshadow: ["伏笔追踪", "列出埋设位置、回收计划和当前状态。", "伏笔 / 埋设章节 / 回收章节 / 状态……", "foreshadow"],
-    style: ["文风笔记", "沉淀叙述口吻、句式偏好、禁用表达和范文样本。", "偏好的叙述节奏、对白习惯、意象和修辞……", "styleNote"],
   };
   const [title, description, placeholder, key] = modules[active] || modules.inspiration;
   return (
