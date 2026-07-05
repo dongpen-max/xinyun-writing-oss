@@ -466,8 +466,16 @@ textarea:focus {
   align-items: start;
 }
 
+.reference-layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 0.95fr) minmax(0, 1.05fr);
+  gap: 18px;
+  align-items: start;
+}
+
 .project-list,
-.history-list {
+.history-list,
+.analysis-list {
   display: grid;
   gap: 10px;
 }
@@ -524,6 +532,102 @@ textarea:focus {
   margin-top: 18px;
   padding: 14px;
   line-height: 1.6;
+}
+
+.drop-zone {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 222px;
+  border: 1px dashed oklch(0.74 0.104 244 / 0.55);
+  border-radius: var(--radius);
+  color: var(--ink-soft);
+  background: linear-gradient(180deg, var(--surface), var(--blue-soft));
+  text-align: center;
+}
+
+.drop-zone:hover,
+.drop-zone.is-dragover {
+  border-color: var(--pink);
+  color: var(--ink);
+  background: linear-gradient(180deg, var(--surface), var(--pink-soft));
+}
+
+.drop-zone svg,
+.file-chip svg,
+.empty-state svg {
+  color: var(--blue-strong);
+}
+
+.drop-zone strong {
+  color: var(--ink);
+}
+
+.hidden-file-input {
+  display: none;
+}
+
+.file-chip,
+.analysis-meta,
+.analysis-row,
+.summary-preview {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.file-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.inline-success,
+.inline-error {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.inline-success {
+  color: var(--blue-strong);
+}
+
+.inline-error {
+  color: var(--danger);
+}
+
+.analysis-meta,
+.analysis-row,
+.summary-preview {
+  display: grid;
+  gap: 6px;
+  padding: 13px 14px;
+}
+
+.analysis-meta span,
+.analysis-row span {
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+.analysis-row p {
+  margin: 2px 0 0;
+  color: var(--blue-strong);
+  line-height: 1.65;
+}
+
+.summary-preview textarea {
+  min-height: 180px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.65;
 }
 
 .writing-layout {
@@ -594,6 +698,7 @@ textarea:focus {
   .stat-grid,
   .field-grid,
   .library-layout,
+  .reference-layout,
   .writing-layout {
     grid-template-columns: 1fr;
   }

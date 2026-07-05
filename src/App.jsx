@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import JSZip from "jszip";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   BookMarked,
@@ -22,11 +23,14 @@ import {
   Sun,
   Tags,
   Trash2,
+  UploadCloud,
 } from "lucide-react";
 
 const STORAGE_KEY = "xinyun-writing-oss-projects";
 const ACTIVE_PROJECT_KEY = "xinyun-writing-oss-active-project";
 const THEME_KEY = "xinyun-writing-oss-theme";
+const REFERENCE_FILE_ACCEPT = ".txt,.md,.markdown,.epub,text/plain,text/markdown,application/epub+zip";
+const REFERENCE_FILE_MAX_SIZE = 35 * 1024 * 1024;
 
 const navGroups = [
   {
@@ -124,6 +128,248 @@ function countWords(text) {
   const cjk = content.match(/[\u4e00-\u9fff]/g)?.length || 0;
   const latin = content.replace(/[\u4e00-\u9fff]/g, " ").match(/[A-Za-z0-9]+/g)?.length || 0;
   return cjk + latin;
+}
+
+function normalizeBookText(text) {
+  return String(text || "")
+    .replace(/\r/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{4,}/g, "\n\n\n")
+    .trim();
+}
+
+function decodeBookText(buffer) {
+  const encodings = ["utf-8", "gb18030", "gbk"];
+  for (const encoding of encodings) {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(buffer);
+      if (text.trim()) return text;
+    } catch {
+      // Try the next common Chinese text encoding.
+    }
+  }
+  return new TextDecoder("utf-8").decode(buffer);
+}
+
+function stripMarkdown(text) {
+  return normalizeBookText(text)
+    .replace(/```[\s\S]*?```/g, "\n")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s{0,3}>\s?/gm, "")
+    .replace(/[*_~`]/g, "");
+}
+
+function stripHtmlToText(html) {
+  const withBreaks = String(html || "")
+    .replace(/<\s*(br|hr)\s*\/?>/gi, "\n")
+    .replace(/<\/\s*(p|div|section|article|li|h[1-6]|tr)\s*>/gi, "\n");
+  try {
+    const doc = new DOMParser().parseFromString(withBreaks, "text/html");
+    doc.querySelectorAll("script,style,noscript,svg").forEach((node) => node.remove());
+    return normalizeBookText(doc.body?.textContent || withBreaks.replace(/<[^>]+>/g, ""));
+  } catch {
+    return normalizeBookText(withBreaks.replace(/<[^>]+>/g, ""));
+  }
+}
+
+function safeDecodeUri(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function resolveZipPath(basePath, href) {
+  const parts = [];
+  const rawHref = safeDecodeUri(String(href || "").split("#")[0]);
+  const input = `${basePath ? `${basePath}/` : ""}${rawHref}`.split("/");
+  for (const part of input) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.join("/");
+}
+
+async function parseEpubFile(file) {
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const containerFile = zip.file("META-INF/container.xml");
+  let opfPath = "";
+  if (containerFile) {
+    const containerXml = await containerFile.async("text");
+    const containerDoc = new DOMParser().parseFromString(containerXml, "application/xml");
+    opfPath = containerDoc.getElementsByTagName("rootfile")[0]?.getAttribute("full-path") || "";
+  }
+
+  if (!opfPath) {
+    opfPath =
+      Object.keys(zip.files).find((path) => path.toLowerCase().endsWith(".opf") && !zip.files[path].dir) || "";
+  }
+  if (!opfPath) throw new Error("没有在 EPUB 中找到目录文件。");
+
+  const opfFile = zip.file(opfPath);
+  if (!opfFile) throw new Error("EPUB 目录文件读取失败。");
+
+  const opfText = await opfFile.async("text");
+  const opfDoc = new DOMParser().parseFromString(opfText, "application/xml");
+  const basePath = opfPath.split("/").slice(0, -1).join("/");
+  const manifest = new globalThis.Map();
+  Array.from(opfDoc.getElementsByTagName("item")).forEach((item) => {
+    const id = item.getAttribute("id");
+    const href = item.getAttribute("href");
+    if (id && href) manifest.set(id, href);
+  });
+
+  const orderedPaths = Array.from(opfDoc.getElementsByTagName("itemref"))
+    .map((item) => manifest.get(item.getAttribute("idref")))
+    .filter(Boolean)
+    .map((href) => resolveZipPath(basePath, href))
+    .filter((path) => /\.(xhtml|html|htm)$/i.test(path));
+  const fallbackPaths = Object.keys(zip.files)
+    .filter((path) => /\.(xhtml|html|htm)$/i.test(path) && !zip.files[path].dir)
+    .sort();
+  const contentPaths = [...new Set(orderedPaths.length ? orderedPaths : fallbackPaths)].slice(0, 240);
+  if (!contentPaths.length) throw new Error("没有在 EPUB 中找到正文 HTML。");
+
+  const parts = [];
+  for (const path of contentPaths) {
+    const entry = zip.file(path);
+    if (entry) parts.push(stripHtmlToText(await entry.async("text")));
+  }
+  return normalizeBookText(parts.join("\n\n"));
+}
+
+async function parseReferenceFile(file) {
+  if (!file) throw new Error("请选择要导入的文件。");
+  if (file.size > REFERENCE_FILE_MAX_SIZE) throw new Error("文件超过 35MB，请先拆分或压缩正文后再导入。");
+
+  const name = file.name || "未命名书籍";
+  const extension = name.split(".").pop()?.toLowerCase() || "";
+  if (extension === "epub") {
+    return { fileName: name, fileType: "epub", text: await parseEpubFile(file) };
+  }
+  if (["txt", "md", "markdown"].includes(extension) || String(file.type || "").startsWith("text/")) {
+    const rawText = decodeBookText(await file.arrayBuffer());
+    return {
+      fileName: name,
+      fileType: extension || "txt",
+      text: extension === "md" || extension === "markdown" ? stripMarkdown(rawText) : normalizeBookText(rawText),
+    };
+  }
+  throw new Error("暂只支持 txt、markdown/md、epub 文件。");
+}
+
+function countBookWords(text) {
+  return countWords(text);
+}
+
+function extractChapterHeadings(text) {
+  return String(text || "")
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => line.length >= 2 && line.length <= 48)
+    .filter((line) => /^(第.{1,12}[章节卷回部集]|chapter\s+\d+|\d{1,4}[、.．\s])/i.test(line))
+    .slice(0, 80);
+}
+
+function extractReferenceKeywords(text) {
+  const stopWords = new Set([
+    "一个",
+    "这个",
+    "那个",
+    "他们",
+    "我们",
+    "自己",
+    "没有",
+    "不是",
+    "已经",
+    "因为",
+    "所以",
+    "但是",
+    "只是",
+    "什么",
+    "时候",
+  ]);
+  const counts = new globalThis.Map();
+  const sample = String(text || "").slice(0, 260000);
+  for (const match of sample.matchAll(/[\u4e00-\u9fff]{2,5}/g)) {
+    const word = match[0];
+    if (stopWords.has(word)) continue;
+    counts.set(word, (counts.get(word) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .filter(([, count]) => count >= 3)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([word]) => word);
+}
+
+function makeTechniqueSummary(analysis) {
+  const lines = [
+    `《${analysis.title}》技法摘要`,
+    `导入文件：${analysis.fileName}`,
+    `体量：约 ${analysis.wordCount.toLocaleString("zh-CN")} 字；识别章节：${analysis.chapterCount || "未识别"}`,
+    analysis.keywords.length ? `高频关键词：${analysis.keywords.join("、")}` : "",
+    "",
+    "13 维写作规则：",
+    ...analysis.dimensions.map((item, index) => `${index + 1}. ${item.title}：${item.rule}`),
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+function analyzeReferenceBook(source) {
+  const text = normalizeBookText(source.text);
+  if (countBookWords(text) < 500) throw new Error("可解析文本太短，请确认导入的是完整正文。");
+
+  const title = source.fileName.replace(/\.[^.]+$/, "") || "未命名书籍";
+  const wordCount = countBookWords(text);
+  const headings = extractChapterHeadings(text);
+  const paragraphs = text.split(/\n{2,}/).map((item) => item.trim()).filter(Boolean);
+  const sentences = text.split(/[。！？!?；;]/).map((item) => item.trim()).filter((item) => item.length > 8);
+  const sample = text.slice(0, 220000);
+  const quoteCount = sample.match(/[“"][^”"]{2,140}[”"]/g)?.length || 0;
+  const dialogueRatio = Math.min(60, Math.round((quoteCount * 34 * 100) / Math.max(sample.length, 1)));
+  const averageParagraphWords = Math.round(wordCount / Math.max(paragraphs.length, 1));
+  const chapterCount = headings.length;
+  const averageChapterWords = chapterCount ? Math.round(wordCount / chapterCount) : 0;
+  const keywords = extractReferenceKeywords(text);
+  const firstHook = sentences[0]?.slice(0, 90) || "开篇文本较碎，建议人工补充开篇钩子观察。";
+
+  const dimensions = [
+    ["入场钩子", `开篇可见的第一段有效信息：${firstHook}`, "第一章尽快给出人物处境、异常事件或未解问题，让读者在前三屏知道要追什么。"],
+    ["主角欲望", keywords.length ? `高频词集中在：${keywords.slice(0, 4).join("、")}` : "未提取到稳定高频词。", "把主角的外在目标和内在缺口拆开写，每个阶段至少让一个目标被阻拦。"],
+    ["冲突升级", chapterCount ? `识别到 ${chapterCount} 个章节标题，可按章节观察阻力升级。` : "未识别到明确章节标题。", "每 3 到 5 个场景提高一次代价，避免冲突只横向重复。"],
+    ["章节节奏", averageChapterWords ? `平均每章约 ${averageChapterWords.toLocaleString("zh-CN")} 字。` : `平均段落约 ${averageParagraphWords} 字。`, "用短章节承接强钩子，用长章节完成情绪沉浸；章节末尾保留未完成动作或新问题。"],
+    ["信息投放", `全书平均段落长度约 ${averageParagraphWords} 字。`, "设定信息优先贴着行动、代价、误会释放，少用脱离剧情的大段解释。"],
+    ["角色关系", "可从高频人名、称谓、对话密度继续人工标注关系网。", "每组重要关系都写清楚利益、情感和秘密三条线，冲突时至少动其中一条。"],
+    ["对白质感", `样本文本中对白占比估算约 ${dialogueRatio}%。`, "对白不要只传递信息，要同时暴露身份、情绪、压迫或隐瞒。"],
+    ["场景转换", paragraphs.length ? `识别到约 ${paragraphs.length.toLocaleString("zh-CN")} 个文本段落。` : "段落结构不明显。", "每次转场都带着目标变化进入下一场，避免只用地点切换推动篇幅。"],
+    ["情绪曲线", "本地解析已保留原文情绪词，可结合章节快照继续标注高低点。", "高潮前安排压抑、误判或失去，高潮后给读者一个情绪回响而非立刻清零。"],
+    ["悬念与回收", chapterCount ? `章节标题样例：${headings.slice(0, 3).join(" / ")}` : "未找到可展示的章节标题样例。", "伏笔要记录埋设、误导、提醒、回收四个时间点，回收时改变人物选择。"],
+    ["世界规则", keywords.length ? `可从 ${keywords.slice(0, 6).join("、")} 等词反推规则或势力。` : "需人工补充世界规则关键词。", "规则必须带来限制和交换，不只提供酷炫名词。"],
+    ["主题母题", "可从反复出现的意象、口头禅和选择题中提炼主题。", "主题不要写成口号，让角色在关键选择里反复付出代价。"],
+    ["可借鉴写法", `本次本地解析 ${source.fileType.toUpperCase()} 文件，没有上传原文。`, "只保存结构化技法摘要，不复制原文表达，避免把参考书变成改写模板。"],
+  ].map(([itemTitle, finding, rule]) => ({ title: itemTitle, finding, rule }));
+
+  const analysis = {
+    title,
+    fileName: source.fileName,
+    fileType: source.fileType,
+    importedAt: new Date().toISOString(),
+    wordCount,
+    chapterCount,
+    keywords,
+    dimensions,
+  };
+  analysis.summary = makeTechniqueSummary(analysis);
+  return analysis;
 }
 
 function downloadText(filename, content, type = "application/json;charset=utf-8") {
@@ -349,6 +595,168 @@ function Library({ projects, project, setActiveProject, createNewProject, delete
   );
 }
 
+function ReferenceAnalysis({ project, updateProject }) {
+  const fileInputRef = useRef(null);
+  const [bookSource, setBookSource] = useState(null);
+  const [analysis, setAnalysis] = useState(null);
+  const [isParsing, setIsParsing] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
+
+  async function importFile(file) {
+    if (!file) return;
+    setIsParsing(true);
+    setErrorMessage("");
+    setStatusMessage("");
+    try {
+      const source = await parseReferenceFile(file);
+      if (!source.text) throw new Error("没有从文件中读取到正文。");
+      setBookSource(source);
+      setAnalysis(null);
+      setStatusMessage(`已导入《${source.fileName.replace(/\.[^.]+$/, "")}》，约 ${countBookWords(source.text).toLocaleString("zh-CN")} 字。`);
+    } catch (error) {
+      setBookSource(null);
+      setAnalysis(null);
+      setErrorMessage(error.message || "导入失败，请换一个 txt / epub / markdown 文件。");
+    } finally {
+      setIsParsing(false);
+    }
+  }
+
+  function handleFileInput(event) {
+    importFile(event.target.files?.[0]);
+    event.target.value = "";
+  }
+
+  function handleDrop(event) {
+    event.preventDefault();
+    setIsDragOver(false);
+    importFile(event.dataTransfer.files?.[0]);
+  }
+
+  function startAnalysis() {
+    if (!bookSource) {
+      fileInputRef.current?.click();
+      return;
+    }
+    setErrorMessage("");
+    try {
+      const nextAnalysis = analyzeReferenceBook(bookSource);
+      setAnalysis(nextAnalysis);
+      setStatusMessage("拆解完成。右侧已生成 13 维技法规则。");
+    } catch (error) {
+      setErrorMessage(error.message || "拆解失败，请确认导入的是完整正文。");
+    }
+  }
+
+  function saveTechniqueSummary() {
+    if (!analysis) {
+      setErrorMessage("请先导入书籍并完成拆解。");
+      return;
+    }
+    const existing = String(project.reference || "").trim();
+    const nextReference = existing ? `${existing}\n\n---\n\n${analysis.summary}` : analysis.summary;
+    updateProject({ reference: nextReference });
+    setStatusMessage("技法摘要已保存到当前作品的参考资料，只保存摘要，不保存原文。");
+  }
+
+  return (
+    <div className="module-grid">
+      <div className="reference-layout">
+        <Panel title="导入整本书拆解" description="按 13 个维度解析技法，原文只在本机解析。">
+          <button
+            className={`drop-zone ${isDragOver ? "is-dragover" : ""}`}
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            onDragEnter={(event) => {
+              event.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={handleDrop}
+          >
+            <input
+              ref={fileInputRef}
+              accept={REFERENCE_FILE_ACCEPT}
+              className="hidden-file-input"
+              type="file"
+              onChange={handleFileInput}
+            />
+            <UploadCloud size={30} />
+            <strong>{bookSource ? bookSource.fileName : "拖入 txt / epub / markdown"}</strong>
+            <span>
+              {bookSource
+                ? `已读取约 ${countBookWords(bookSource.text).toLocaleString("zh-CN")} 字，点击“开始拆解”生成技法摘要`
+                : "本地解析，不上传原文；可选择保存结构化技法摘要"}
+            </span>
+          </button>
+          {bookSource && (
+            <div className="file-chip">
+              <BookOpenText size={16} />
+              <span>{bookSource.fileType.toUpperCase()} · {bookSource.fileName}</span>
+            </div>
+          )}
+          {statusMessage && <p className="inline-success">{statusMessage}</p>}
+          {errorMessage && <p className="inline-error">{errorMessage}</p>}
+          <div className="action-row">
+            <button className="primary-button" type="button" disabled={isParsing} onClick={startAnalysis}>
+              <Sparkles size={17} />
+              {isParsing ? "正在导入..." : bookSource ? "开始拆解" : "选择文件"}
+            </button>
+            <button className="secondary-button" type="button" disabled={!analysis} onClick={saveTechniqueSummary}>
+              保存技法摘要
+            </button>
+          </div>
+        </Panel>
+        <Panel title="技法分析结果" description="导入参考书后，会在这里生成可注入本书的写作规则。">
+          <div className="analysis-list">
+            {!analysis ? (
+              <div className="empty-state compact-empty">
+                <FileInput size={28} />
+                <strong>{bookSource ? "已导入书籍" : "还没有导入书籍"}</strong>
+                <span>{bookSource ? "点击左侧“开始拆解”生成技法分析。" : "上传 txt / epub / markdown 后再开始拆解。"}</span>
+              </div>
+            ) : (
+              <>
+                <div className="analysis-meta">
+                  <strong>《{analysis.title}》</strong>
+                  <span>
+                    约 {analysis.wordCount.toLocaleString("zh-CN")} 字 · {analysis.chapterCount || "未识别"} 个章节 ·{" "}
+                    {analysis.keywords.length ? analysis.keywords.join("、") : "暂无高频关键词"}
+                  </span>
+                </div>
+                {analysis.dimensions.map((item, index) => (
+                  <div className="analysis-row" key={item.title}>
+                    <strong>{index + 1}. {item.title}</strong>
+                    <span>{item.finding}</span>
+                    <p>{item.rule}</p>
+                  </div>
+                ))}
+                <div className="summary-preview">
+                  <strong>可保存摘要</strong>
+                  <textarea readOnly value={analysis.summary} />
+                </div>
+              </>
+            )}
+          </div>
+        </Panel>
+      </div>
+      <TextModule
+        title="参考资料"
+        description="保存拆书笔记、资料摘录和素材来源。导入书籍时只会把技法摘要追加到这里。"
+        value={project.reference}
+        placeholder="资料标题、链接、摘录、可借鉴结构……"
+        onChange={(value) => updateProject({ reference: value })}
+      />
+    </div>
+  );
+}
+
 function TextModule({ title, description, value, onChange, placeholder, tall = false }) {
   return (
     <Panel title={title} description={description}>
@@ -479,10 +887,10 @@ function ModuleContent({ active, project, updateProject, projects, setActiveProj
   if (active === "chapters") return <Chapters project={project} updateProject={updateProject} onSnapshot={actions.addSnapshot} />;
   if (active === "history") return <HistoryPanel project={project} restoreSnapshot={actions.restoreSnapshot} />;
   if (active === "status") return <Status project={project} updateProject={updateProject} />;
+  if (active === "reference") return <ReferenceAnalysis project={project} updateProject={updateProject} />;
 
   const modules = {
     inspiration: ["灵感便签", "随手记录点子、场景、台词和反转。", "灵感、情绪、场面、对话片段……", "inspiration"],
-    reference: ["参考资料", "保存拆书笔记、资料摘录和素材来源。", "资料标题、链接、摘录、可借鉴结构……", "reference"],
     world: ["世界设定", "整理时代背景、地域规则、势力结构和关键限制。", "世界观规则、地图、组织、历史、禁忌……", "world"],
     characters: ["角色档案", "记录角色目标、关系、秘密、成长线和声音。", "姓名 / 身份 / 欲望 / 弱点 / 关系 / 变化……", "characters"],
     outline: ["故事大纲", "维护主线、分卷、关键节点和章节节奏。", "开端、转折、中点、低谷、高潮、结局……", "outline"],
